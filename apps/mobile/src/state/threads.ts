@@ -1,5 +1,5 @@
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -16,7 +16,6 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useEffect } from "react";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -61,14 +60,24 @@ export const foregroundReturnsAtom = Atom.make(0).pipe(
   Atom.keepAlive,
   Atom.withLabel("mobile-foreground-returns"),
 );
-const threadListsOnScreenAtom = Atom.make(0).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile-thread-lists-on-screen"),
-);
-const liveThreadRowViewsAtom = Atom.make(0).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile-live-thread-row-views"),
-);
+/**
+ * `flag` is true from the first mount of `mount` until its last unmount. The registry drops an
+ * unmounted atom one task later, so a view that hands over to another in one commit keeps it true.
+ */
+function mountedFlag(label: string) {
+  const flag = Atom.make(false).pipe(Atom.keepAlive, Atom.withLabel(label));
+  const mount = Atom.make((get) => {
+    const { registry } = get;
+    registry.set(flag, true);
+    // `get` is closed before finalizers run, so it cannot clear the flag.
+    get.addFinalizer(() => registry.set(flag, false));
+    return null;
+  }).pipe(Atom.withLabel(`${label}-mount`));
+  return { flag, mount };
+}
+const threadListOnScreen = mountedFlag("mobile-thread-list-on-screen");
+const liveThreadRowView = mountedFlag("mobile-live-thread-row-view");
+const noViewAtom = Atom.make(null).pipe(Atom.keepAlive, Atom.withLabel("mobile-no-view"));
 const steadyShells = createSteadyShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
@@ -77,9 +86,7 @@ const steadyShells = createSteadyShellAtoms({
   connectionStateAtom: environmentCatalog.stateAtom,
   foregroundAtom: foregroundReturnsAtom,
   requestsAtom: latestThreadRowsRequestsAtom,
-  onScreenAtom: Atom.make(
-    (get) => get(threadListsOnScreenAtom) > 0 && get(liveThreadRowViewsAtom) === 0,
-  ),
+  onScreenAtom: Atom.make((get) => get(threadListOnScreen.flag) && !get(liveThreadRowView.flag)),
 });
 /**
  * The threads that lists arrange. After the app returns or an environment reconnects, rows
@@ -87,21 +94,12 @@ const steadyShells = createSteadyShellAtoms({
  */
 export const steadyShellsHoldingAtom = steadyShells.holdingAtom;
 
-function useCountWhile(atom: Atom.Writable<number>, active: boolean) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the row hold, which lives outside React, what is on screen
-  useEffect(() => {
-    if (!active) return;
-    appAtomRegistry.update(atom, (count) => count + 1);
-    return () => appAtomRegistry.update(atom, (count) => count - 1);
-  }, [atom, active]);
-}
-
 /**
  * Marks a thread list on screen. While none is, rows show as they come, so a list the user
  * returns to shows the latest rows.
  */
 export function useThreadListOnScreen(visible: boolean) {
-  useCountWhile(threadListsOnScreenAtom, visible);
+  useAtomMount(visible ? threadListOnScreen.mount : noViewAtom);
 }
 
 /**
@@ -109,7 +107,7 @@ export function useThreadListOnScreen(visible: boolean) {
  * come, as with no list on screen. A replay still waits until its environment is live.
  */
 export function useLiveThreadRows() {
-  useCountWhile(liveThreadRowViewsAtom, true);
+  useAtomMount(liveThreadRowView.mount);
 }
 const steadyNavigationShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

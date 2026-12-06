@@ -5,6 +5,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { shellRuntime, threadRuntimeIsActive } from "./models.ts";
+import { sameData } from "./sameData.ts";
 import type { EnvironmentShellState, EnvironmentShellStatus } from "./shell.ts";
 import { sameQuietThread } from "./threadShell.ts";
 
@@ -169,11 +170,12 @@ function showHeldRows(
   const rows: Array<ThreadShell> = [];
   for (const thread of live.threads) {
     const hold = held.get(thread.id);
-    if (hold?.live !== thread) {
+    // A full snapshot, such as a socket's after a reload, replaces every object.
+    if (hold === undefined || (hold.live !== thread && !sameData(hold.live, thread))) {
       rows.push(thread);
       continue;
     }
-    threads.set(thread.id, hold);
+    threads.set(thread.id, hold.live === thread ? hold : { shown: hold.shown, live: thread });
     if (hold.shown !== null) rows.push(hold.shown);
   }
   return threads.size === 0

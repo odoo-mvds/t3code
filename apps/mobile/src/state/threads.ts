@@ -65,6 +65,10 @@ const threadListsOnScreenAtom = Atom.make(0).pipe(
   Atom.keepAlive,
   Atom.withLabel("mobile-thread-lists-on-screen"),
 );
+const liveThreadRowViewsAtom = Atom.make(0).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile-live-thread-row-views"),
+);
 const steadyShells = createSteadyShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
@@ -73,7 +77,9 @@ const steadyShells = createSteadyShellAtoms({
   connectionStateAtom: environmentCatalog.stateAtom,
   foregroundAtom: foregroundReturnsAtom,
   requestsAtom: latestThreadRowsRequestsAtom,
-  onScreenAtom: Atom.make((get) => get(threadListsOnScreenAtom) > 0),
+  onScreenAtom: Atom.make(
+    (get) => get(threadListsOnScreenAtom) > 0 && get(liveThreadRowViewsAtom) === 0,
+  ),
 });
 /**
  * The threads that lists arrange. After the app returns or an environment reconnects, rows
@@ -81,17 +87,29 @@ const steadyShells = createSteadyShellAtoms({
  */
 export const steadyShellsHoldingAtom = steadyShells.holdingAtom;
 
+function useCountWhile(atom: Atom.Writable<number>, active: boolean) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the row hold, which lives outside React, what is on screen
+  useEffect(() => {
+    if (!active) return;
+    appAtomRegistry.update(atom, (count) => count + 1);
+    return () => appAtomRegistry.update(atom, (count) => count - 1);
+  }, [atom, active]);
+}
+
 /**
  * Marks a thread list on screen. While none is, rows show as they come, so a list the user
  * returns to shows the latest rows.
  */
 export function useThreadListOnScreen(visible: boolean) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the row hold, which lives outside React, whether a list shows the rows
-  useEffect(() => {
-    if (!visible) return;
-    appAtomRegistry.update(threadListsOnScreenAtom, (count) => count + 1);
-    return () => appAtomRegistry.update(threadListsOnScreenAtom, (count) => count - 1);
-  }, [visible]);
+  useCountWhile(threadListsOnScreenAtom, visible);
+}
+
+/**
+ * For a view that plans from the server's rows (Arrange): while it is mounted, rows show as they
+ * come, as with no list on screen. A replay still waits until its environment is live.
+ */
+export function useLiveThreadRows() {
+  useCountWhile(liveThreadRowViewsAtom, true);
 }
 const steadyNavigationShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
@@ -102,9 +120,6 @@ const steadyNavigationShells = createEnvironmentThreadShellAtoms({
 export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigationThreadShellsAtom;
 /** Search lists read the live rows, so a match that arrives while searching shows. */
 export const searchThreadShellsAtom = environmentThreadShells.liveNavigationThreadShellsAtom;
-/** Environments that caught up after a list's update, with the rows they hold back. */
-export const lateThreadEnvironmentsAtom = steadyShells.lateAtom;
-
 /** A row a late environment holds back. `added`: lists do not show it yet. */
 export interface LateThread {
   readonly thread: EnvironmentThreadShell;

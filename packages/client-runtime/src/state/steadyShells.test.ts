@@ -153,15 +153,32 @@ describe("stepSteadyShells", () => {
     expect(shown(state, B)?.threads).toEqual([kept, opened, changed, asking]);
     expect(state.wakeAt).toBeNull();
 
+    // A full snapshot from a reloaded socket brings new objects with the same data.
+    const reloadedB = rows(
+      4,
+      liveB.threads.map((row) => ({ ...row })),
+    );
+    state = stepSteadyShells(
+      state,
+      [shell(A, liveA, "live"), shell(B, reloadedB, "live", 1)],
+      9_200,
+    );
+    expect(shown(state, B)?.threads.map((row) => row.title)).toEqual([
+      "kept",
+      "seen",
+      "changed",
+      "asking",
+    ]);
+
     // A later change to a held row shows at once, like any live change.
     const renamedAgain = thread("changed", "Renamed again");
     const laterB = rows(5, [kept, opened, renamedAgain, added, asking]);
-    state = stepSteadyShells(state, [shell(A, liveA, "live"), shell(B, laterB, "live")], 9_500);
+    state = stepSteadyShells(state, [shell(A, liveA, "live"), shell(B, laterB, "live", 1)], 9_500);
     expect(shown(state, B)?.threads).toEqual([kept, opened, renamedAgain, asking]);
 
     state = stepSteadyShells(
       state,
-      [shell(A, liveA, "live"), shell(B, laterB, "live")],
+      [shell(A, liveA, "live"), shell(B, laterB, "live", 1)],
       9_600,
       signals(0, 1),
     );

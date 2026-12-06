@@ -437,7 +437,16 @@ it("preserves held draft and question sends on too-large image path fallback, an
   const insertLocalFileFallbackPaths = vi.fn(
     async (
       entries: ReadonlyArray<LocalFilePathFallbackEntry>,
-      options: { readonly originTargetKey: string; readonly joiningPreparedImages?: boolean },
+      options: {
+        readonly originTargetKey: string;
+        readonly readSelection?: () =>
+          | {
+              readonly value: string;
+              readonly range: { readonly start: number; readonly end: number };
+            }
+          | undefined;
+        readonly joiningPreparedImages?: boolean;
+      },
     ): Promise<LocalFilePathFallbackResult> => {
       if (fallbackOutcome === "stale") return { status: "stale" };
       const nextText = entries.map((entry) => entry.path).join(" ");
@@ -454,7 +463,11 @@ it("preserves held draft and question sends on too-large image path fallback, an
       return { status: "completed", insertedCount: entries.length, failedEntries: [] };
     },
   );
+  const captureAttachmentInsertion = vi.fn();
+  const archive = oversizedFile("bundle.7z", 1024 * 1024 + 1);
   const gif = new File([new Uint8Array(256)], "huge.gif", { type: "image/gif" });
+  const smallGif = new File([new Uint8Array(64)], "small.gif", { type: "image/gif" });
+  const promptRef = { current: "Check hello" };
   let intake!: Intake;
   await using _screen = await render(
     <>
@@ -470,10 +483,14 @@ it("preserves held draft and question sends on too-large image path fallback, an
           questionAttachmentTarget: null,
           attachmentTargetKey: target,
           fileStagingLimit: 1024 * 1024,
-          promptRef: { current: "" },
+          promptRef,
           composerImagesRef: { current: [] },
           composerFilesRef: { current: [] },
-          composerEditorRef: { current: null },
+          composerEditorRef: {
+            current: {
+              captureAttachmentInsertion,
+            } as unknown as IntakeInput["composerEditorRef"]["current"],
+          },
           isRevertingCheckpointRef: { current: false },
           setThreadError,
           countReservedAttachments: () => 0,
@@ -482,7 +499,8 @@ it("preserves held draft and question sends on too-large image path fallback, an
           addComposerFilesToDraft: () => ({ addedIds: [], committedIds: [] }),
           removeComposerImageFromDraft: () => {},
           insertAttachmentReferences: () => false,
-          resolveLocalFileFallbackPath: (file) => (file === gif ? "/tmp/huge.gif" : null),
+          resolveLocalFileFallbackPath: (file) =>
+            file === gif ? "/tmp/huge.gif" : file === archive ? "/tmp/bundle.7z" : null,
           insertLocalFileFallbackPaths,
         }}
         ready={(value) => {
@@ -499,8 +517,9 @@ it("preserves held draft and question sends on too-large image path fallback, an
     </>,
   );
 
-  // Successful fallback updates both draft prompt and question revision without cancelling held sends.
-  const attaching = intake.stageComposerAttachments([gif]);
+  // Successful fallback preserves selection through compression and updates both draft prompt and
+  // question revision without cancelling held sends.
+  const attaching = intake.stageComposerAttachments([gif], { selection: { start: 6, end: 11 } });
   const draftHold = holdComposerSend(target);
   const questionSend = vi.fn();
   expect(draftHold).not.toBeNull();
@@ -513,11 +532,27 @@ it("preserves held draft and question sends on too-large image path fallback, an
   expect(await draftHold).toEqual({ status: "ready" });
   expect(store.getComposerDraft(target)?.prompt).toBe("/tmp/huge.gif");
   expect(questionSend).toHaveBeenCalledOnce();
+  expect(insertLocalFileFallbackPaths.mock.calls[0]?.[1].readSelection?.()).toEqual({
+    value: "Check hello",
+    range: { start: 6, end: 11 },
+  });
   expect(setThreadError).toHaveBeenLastCalledWith(threadId, null);
+
+  // A synchronous oversized-file fallback skips captureAttachmentInsertion so a fast image in the
+  // same batch does not dispatch onto the pre-fallback editor document.
+  captureAttachmentInsertion.mockClear();
+  compression.prepare.mockReset().mockResolvedValue({ ok: true, file: smallGif });
+  const mixedResult = await act(() => intake.stageComposerAttachments([archive, smallGif]));
+  expect(mixedResult.inserted).toBe(true);
+  expect(captureAttachmentInsertion).not.toHaveBeenCalled();
 
   // When the fallback target went stale (e.g. switched drafts), the held send cancels instead of firing empty.
   fallbackOutcome = "stale";
   resumeCompression = deferred<void>();
+  compression.prepare.mockReset().mockImplementation(async () => {
+    await resumeCompression.promise;
+    return { ok: false as const, reason: "too-large" as const };
+  });
   store.setPrompt(target, "");
   const staleAttaching = intake.stageComposerAttachments([gif]);
   const staleHold = holdComposerSend(target);

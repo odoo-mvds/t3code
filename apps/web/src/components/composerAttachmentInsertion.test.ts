@@ -51,6 +51,13 @@ it.each([{ name: "continued typing", selected: "", insertedBefore: "" }])(
       const insertion = captureComposerAttachmentInsertion(editor, () => "draft");
       if (insertedBefore) editor.view.dispatch(editor.state.tr.insertText(insertedBefore, 1));
       editor.view.dispatch(editor.state.tr.insertText("yaz"));
+      expect(insertion.readSelection()).toEqual({
+        value: `${insertedBefore}Before yaz`,
+        range: {
+          start: `${insertedBefore}Before `.length,
+          end: `${insertedBefore}Before `.length,
+        },
+      });
       expect(insertion.insert([image])).toBe(true);
       expect(serializeEditorDoc(editor.state.doc).value).toContain(
         formatInlineContextReference(image),

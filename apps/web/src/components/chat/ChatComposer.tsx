@@ -3112,12 +3112,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           ) === true,
     });
 
+  const pendingQuestionHasSelectedOptions =
+    (activePendingProgress?.selectedOptionValues.length ?? 0) > 0;
+  const pendingQuestionRequiresSelections =
+    activePendingProgress?.activeQuestion?.multiSelect === true &&
+    activePendingProgress.activeQuestion.required === true &&
+    activePendingProgress.activeQuestion.minSelections !== undefined;
+
   const canUseLocalFileFallback = (target: FolderDropTarget = resolveFolderTarget()) =>
     canFallbackLocalFileToPath({
       runtimeMode: compatibleRuntimeMode,
       runtimeModeCeilingDenial,
       runtimeModeLimits,
-      canInsertComposerText,
+      // Writing to customAnswer clears selected options and is ignored when selections are required.
+      canInsertComposerText:
+        canInsertComposerText &&
+        !pendingQuestionHasSelectedOptions &&
+        !pendingQuestionRequiresSelections,
       target,
     });
 
@@ -3133,6 +3144,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     options: {
       readonly originTargetKey: string;
       readonly selection?: { start: number; end: number };
+      readonly readSelection?: () =>
+        | {
+            readonly value: string;
+            readonly range: { readonly start: number; readonly end: number };
+          }
+        | undefined;
       readonly focus?: boolean;
       readonly joiningPreparedImages?: boolean;
     },
@@ -3148,18 +3165,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const text = `${paths
       .map((path) => (isLiteralPendingAnswer ? path : serializeComposerFileLink(path)))
       .join(" ")} `;
+    const capturedSelection = options.readSelection?.();
+    const selection =
+      options.selection ??
+      (capturedSelection && capturedSelection.value === promptRef.current
+        ? capturedSelection.range
+        : undefined);
     const insert = () => {
-      if (options.selection) {
+      if (selection) {
         const prompt = promptRef.current;
         const needsLeadingSpace =
-          options.selection.start > 0 && !/\s/.test(prompt[options.selection.start - 1] ?? "");
-        const rangeEnd = extendReplacementRangeForTrailingSpace(
-          prompt,
-          options.selection.end,
-          text,
-        );
+          selection.start > 0 && !/\s/.test(prompt[selection.start - 1] ?? "");
+        const rangeEnd = extendReplacementRangeForTrailingSpace(prompt, selection.end, text);
         return applyPromptReplacementStable(
-          options.selection.start,
+          selection.start,
           rangeEnd,
           needsLeadingSpace ? ` ${text}` : text,
           options.focus === false ? { focusEditorAfterReplace: false } : undefined,
@@ -3175,12 +3194,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       inserted &&
       options.joiningPreparedImages &&
       activePendingProgress?.activeQuestion &&
-      activePendingUserInput
+      activePendingUserInput &&
+      activePendingProgress.selectedOptionValues.length === 0
     ) {
-      adoptPreparedSubmissionRevision(
-        attachmentTargetKey,
-        JSON.stringify([promptRef.current, activePendingProgress.selectedOptionValues]),
-      );
+      adoptPreparedSubmissionRevision(attachmentTargetKey, JSON.stringify([promptRef.current, []]));
     }
     if (inserted && isComposerCollapsedMobile) {
       expandMobileComposer();
@@ -3194,6 +3211,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     options: {
       readonly originTargetKey: string;
       readonly selection?: { start: number; end: number };
+      readonly readSelection?: () =>
+        | {
+            readonly value: string;
+            readonly range: { readonly start: number; readonly end: number };
+          }
+        | undefined;
       readonly focus?: boolean;
       readonly joiningPreparedImages?: boolean;
       readonly isEntryLive?: (entry: LocalFilePathFallbackEntry) => boolean;

@@ -120,6 +120,12 @@ export function useComposerAttachmentIntake(input: {
     options: {
       readonly originTargetKey: string;
       readonly selection?: { start: number; end: number };
+      readonly readSelection?: () =>
+        | {
+            readonly value: string;
+            readonly range: { readonly start: number; readonly end: number };
+          }
+        | undefined;
       readonly focus?: boolean;
       readonly joiningPreparedImages?: boolean;
       readonly isEntryLive?: (entry: LocalFilePathFallbackEntry) => boolean;
@@ -409,9 +415,19 @@ export function useComposerAttachmentIntake(input: {
     const compressionErrors = new Map<string, string>();
     const compressedTooLargeFallbacks: Array<LocalFilePathFallbackEntry & { readonly id: string }> =
       [];
-    const pendingInsertion = imageAttachmentsGetChips
-      ? composerEditorRef.current?.captureAttachmentInsertion()
-      : undefined;
+    const initialPromptBeforeCompression = promptRef.current;
+    // Skip capturing after a synchronous fallback/file insert whose setPrompt has not flushed to
+    // the editor yet, or pendingInsertion would dispatch onto the pre-insert document.
+    const pendingInsertion =
+      !insertedAny && (imageAttachmentsGetChips || localFallbackPathByImageId.size > 0)
+        ? composerEditorRef.current?.captureAttachmentInsertion()
+        : undefined;
+    const readCompressionSelection =
+      pendingInsertion !== undefined
+        ? () => pendingInsertion.readSelection()
+        : !insertedAny && options?.selection
+          ? () => ({ value: initialPromptBeforeCompression, range: options.selection! })
+          : undefined;
     for (const image of preparingImages) {
       const { id, file } = image;
       const movedThread = movedPreparingImageThread(image);
@@ -448,7 +464,6 @@ export function useComposerAttachmentIntake(input: {
       rememberComposerImageSource(file, result.file);
       compressed.push({ id, file: result.file });
     }
-    pendingInsertion?.dispose();
     const initialMovedThread = preparingImages.map(movedPreparingImageThread).find(Boolean);
     const initialCompletionTargetKey = initialMovedThread
       ? composerTargetKey(initialMovedThread)
@@ -466,6 +481,9 @@ export function useComposerAttachmentIntake(input: {
       } else {
         const fallbackResult = await insertLocalFileFallbackPaths(activeTooLargeFallbacks, {
           originTargetKey: attachmentTargetKey,
+          ...(readCompressionSelection === undefined
+            ? {}
+            : { readSelection: readCompressionSelection }),
           ...(options?.focus === undefined ? {} : { focus: options.focus }),
           joiningPreparedImages: true,
           isEntryLive: (entry) =>
@@ -572,6 +590,7 @@ export function useComposerAttachmentIntake(input: {
           ),
         ) || insertedAny;
     }
+    pendingInsertion?.dispose();
     // Only failures are reported here. Success must not pass `null`: by
     // now other work (a failed send, an overlapping paste) may have set a
     // thread error this call knows nothing about, and clearing it would

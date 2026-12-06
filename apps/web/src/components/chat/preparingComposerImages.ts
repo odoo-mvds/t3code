@@ -301,7 +301,10 @@ export function useSubmitAfterPreparingImages(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends only after the render where the compressed images joined the draft
   useEffect(() => {
     const pending = pendingRef.current;
-    if (!pending) return;
+    if (!pending) {
+      adoptedPreparedRevisions.delete(targetKey);
+      return;
+    }
     const adoptedRevision = adoptedPreparedRevisions.get(targetKey);
     const activePending =
       adoptedRevision !== undefined && adoptedRevision === revision

@@ -64,6 +64,22 @@ export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey:
     editor.off("transaction", track);
   };
   return {
+    readSelection: ():
+      | {
+          readonly value: string;
+          readonly range: { readonly start: number; readonly end: number };
+        }
+      | undefined => {
+      if (editor.isDestroyed || !followDraft(editor.state.doc) || lost) return undefined;
+      const map = serializeEditorDoc(editor.state.doc);
+      return {
+        value: map.value,
+        range: {
+          start: flatToMarkdown(map, pmToFlat(map, from)),
+          end: flatToMarkdown(map, pmToFlat(map, to)),
+        },
+      };
+    },
     insert: (references: ReadonlyArray<ComposerContextReference>): boolean => {
       dispose();
       if (editor.isDestroyed || !followDraft(editor.state.doc)) return false;

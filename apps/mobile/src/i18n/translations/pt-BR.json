@@ -13527,5 +13527,14 @@
   "83eb023509d8d7e6": "Vídeos com mais de 50 MB não podem ser compartilhados diretamente. Salve em Fotos ou compartilhe um link temporário (os destinatários precisam conseguir acessar este servidor).",
   "9c628cb3fde9da73": "Vídeos com mais de 50 MB não podem ser compartilhados diretamente. Salve no dispositivo ou compartilhe um link temporário (os destinatários precisam conseguir acessar este servidor).",
   "c8e72948aaef7156": "Salvo",
-  "d7607321ec3bd1a8": "Salvar"
+  "d7607321ec3bd1a8": "Salvar",
+  "f8a658716ff894f0": [
+    [
+      "count",
+      "plural",
+      { "one": [["count"], " nova thread"], "other": [["count"], " novas threads"] }
+    ]
+  ],
+  "2eafd95035dce76b": "Threads atualizadas",
+  "adf8cfa05b3b9545": "Mostrar"
 }

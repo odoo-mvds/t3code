@@ -8,12 +8,13 @@ import { Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { useThreadSearchHistory } from "./useThreadSearchHistory";
 
 import { useProjects } from "../../state/entities";
+import { showLatestThreadRows } from "../../state/latest-thread-rows";
 import {
-  showLatestThreadRows,
   steadyLiveNavigationThreadShellsAtom,
   steadyNavigationThreadShellsAtom,
   useThreadListOnScreen,
@@ -81,6 +82,8 @@ export function HomeRouteScreen() {
   const workspace = useWorkspaceTabControls();
   const [noticeClearance, setNoticeClearance] = useState(0);
   const setSearchQuery = (query: string) => {
+    // A search, like a filter, lists the latest rows.
+    showLatestThreadRows();
     if (Platform.OS === "android") setPrimarySidebarSearchQuery(query);
     else if (workspace) workspace.dispatch({ type: "query", query, tab: "threads" });
     else setLocalSearchQuery(query);
@@ -133,11 +136,16 @@ export function HomeRouteScreen() {
     () => new Set(environments.map((environment) => environment.environmentId)),
     [environments],
   );
-  const {
-    options: listOptions,
-    setSelectedEnvironmentId,
-    setSelectedProjectKey,
-  } = useHomeListOptions(availableEnvironmentIds);
+  const listOptionControls = useHomeListOptions(availableEnvironmentIds);
+  const listOptions = listOptionControls.options;
+  const setSelectedEnvironmentId = (value: EnvironmentId | null) => {
+    showLatestThreadRows();
+    listOptionControls.setSelectedEnvironmentId(value);
+  };
+  const setSelectedProjectKey = (value: string | null) => {
+    showLatestThreadRows();
+    listOptionControls.setSelectedProjectKey(value);
+  };
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
   const projectScopes = useMemo(
     () =>
@@ -166,8 +174,8 @@ export function HomeRouteScreen() {
       })),
     [projectScopes, threads],
   );
-  const selectedProjectKey =
-    resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
+  const selectedProjectScope = resolveHomeProjectFilterScope(projectScopes, projects, listOptions);
+  const selectedProjectKey = selectedProjectScope?.key ?? null;
 
   if (layout.usesSplitView && !nativePrimaryColumn) {
     return (
@@ -258,6 +266,10 @@ export function HomeRouteScreen() {
           visible={visible}
           onOpenThread={selectThreadRoute}
           onClearanceChange={setNoticeClearance}
+          listScope={{
+            environmentId: selectedEnvironmentId,
+            projectRefs: selectedProjectScope?.projectRefs ?? null,
+          }}
         />
       </>
     </AndroidHomeFabLayout>

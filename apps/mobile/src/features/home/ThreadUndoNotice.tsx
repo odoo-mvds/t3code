@@ -1,10 +1,15 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePreferencesProvider";
 import { use, useRef, useState } from "react";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { Platform, View } from "react-native";
-import { useGT } from "gt-react-native";
+import { part, plural, useGT } from "gt-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Toast } from "../../components/ui/Toast";
+import { scopedProjectKey } from "../../lib/scopedEntities";
+import { showLatestThreadRows } from "../../state/latest-thread-rows";
+import { lateNewThreadShellsAtom, lateThreadEnvironmentsAtom } from "../../state/threads";
 import {
   useDeviceType,
   useDuoBottomBarInset,
@@ -25,7 +30,8 @@ import {
 } from "./thread-undo-notice";
 
 /**
- * The bottom notice slot: an undo while one is offered, otherwise the machine load pill.
+ * The bottom notice slot: an undo while one is offered, then the threads that environments
+ * brought after the list's update, otherwise the machine load pill.
  * `onClearanceChange` reports how far above the bottom a list must end to stay clear of the
  * pill. The brief undo notice keeps what was reserved, so the list does not jump around it.
  */
@@ -33,8 +39,31 @@ export function ThreadUndoNotice(props: {
   readonly visible: boolean;
   readonly onOpenThread: OpenThread;
   readonly onClearanceChange: (clearance: number) => void;
+  /** The list's filter, so late threads it does not show are not offered. */
+  readonly listScope: {
+    readonly environmentId: EnvironmentId | null;
+    readonly projectRefs: ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+    }> | null;
+  };
 }) {
   const gt = useGT();
+  const lateEnvironments = useAtomValue(lateThreadEnvironmentsAtom);
+  const lateThreads = useAtomValue(lateNewThreadShellsAtom);
+  const { environmentId, projectRefs } = props.listScope;
+  const projectKeys =
+    projectRefs === null
+      ? null
+      : new Set(projectRefs.map((ref) => scopedProjectKey(ref.environmentId, ref.projectId)));
+  const late =
+    environmentId === null ? lateEnvironments.size > 0 : lateEnvironments.has(environmentId);
+  const count = lateThreads.filter(
+    (thread) =>
+      (environmentId === null || thread.environmentId === environmentId) &&
+      (projectKeys === null ||
+        projectKeys.has(scopedProjectKey(thread.environmentId, thread.projectId))),
+  ).length;
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const notice = useThreadUndoNotice();
   const insets = useSafeAreaInsets();
@@ -108,7 +137,23 @@ export function ThreadUndoNotice(props: {
         reportClearance();
       }}
     >
-      {notice === null ? (
+      {notice === null && late ? (
+        <Toast
+          message={
+            count > 0
+              ? gt`${plural({ count }, { one: part`${{ count }} new thread`, other: part`${{ count }} new threads` })}`
+              : gt`Threads updated`
+          }
+          action={{
+            label: gt({ context: "button, shows the latest threads in the list" })`Show`,
+            onPress: showLatestThreadRows,
+          }}
+          onCollapsedHeightChange={(height) => {
+            pillHeight.current = height;
+            reportClearance();
+          }}
+        />
+      ) : notice === null ? (
         <HostPressurePill
           onOpenThread={props.onOpenThread}
           onCollapsedHeightChange={(height) => {

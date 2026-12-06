@@ -1,9 +1,10 @@
 // @effect-diagnostics globalTimers:off - The release timer runs in web and native clients, outside an Effect runtime.
-import type { EnvironmentId, OrchestrationV2ShellSnapshot } from "@t3tools/contracts";
+import type { EnvironmentId, OrchestrationV2ShellSnapshot, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
+import { sameData } from "./sameData.ts";
 import type { EnvironmentShellState, EnvironmentShellStatus } from "./shell.ts";
 
 /**
@@ -52,17 +53,36 @@ export interface SteadyShellSignals {
 const DEFAULT_SIGNALS: SteadyShellSignals = { foreground: 0, requests: 0, onScreen: true };
 
 /**
- * - `following`: server changes show at once.
+ * - `following`: server changes show at once, except rows in `held`.
  * - `waiting`: server changes wait for the next update, which this environment can hold up.
- * - `parked`: it missed the last update. Its server changes wait for the user or for a later
- *   update, and never hold one up or cause one.
+ * - `parked`: it missed the last update. Its rows wait until it is live, then only the rows
+ *   its catch-up changed (`held`). It never holds up or causes an update.
  */
 type SteadyShellMode = "following" | "waiting" | "parked";
+
+type ThreadShell = OrchestrationV2ShellSnapshot["threads"][number];
+
+/**
+ * The rows that a late catch-up changed or added, kept where they were so the list does not
+ * move again. A row shows its server version once that changes again or the user asks.
+ */
+interface HeldRows {
+  readonly threads: ReadonlyMap<ThreadId, HeldRow>;
+  /** The live snapshot the shown rows were built from. */
+  readonly source: OrchestrationV2ShellSnapshot;
+}
+
+interface HeldRow {
+  /** Null for a new thread, which stays out of the list. */
+  readonly shown: ThreadShell | null;
+  readonly live: ThreadShell;
+}
 
 interface SteadyShell {
   readonly shown: OrchestrationV2ShellSnapshot | null;
   readonly shownSequence: number | null;
   readonly shownGeneration: number;
+  readonly held: HeldRows | null;
   readonly mode: SteadyShellMode;
   /** A server snapshot came while the connection synchronizes, so the rows are current. */
   readonly caughtUp: boolean;
@@ -98,11 +118,65 @@ function sameShell(a: SteadyShell, b: SteadyShell): boolean {
     a.shown === b.shown &&
     a.shownSequence === b.shownSequence &&
     a.shownGeneration === b.shownGeneration &&
+    a.held === b.held &&
     a.mode === b.mode &&
     a.caughtUp === b.caughtUp &&
     a.unconfirmed === b.unconfirmed &&
     a.rowActions === b.rowActions
   );
+}
+
+interface ShellView {
+  readonly shown: OrchestrationV2ShellSnapshot | null;
+  readonly held: HeldRows | null;
+}
+
+/**
+ * Holds the rows that `live` changed or added since `shown`. Rows that ask the user for
+ * something, or did, show at once.
+ */
+function holdChangedRows(
+  shown: OrchestrationV2ShellSnapshot | null,
+  live: OrchestrationV2ShellSnapshot | null,
+): ShellView {
+  if (shown === null || live === null) return { shown: live, held: null };
+  const before = new Map(shown.threads.map((thread) => [thread.id, thread]));
+  const threads = new Map<ThreadId, HeldRow>();
+  for (const thread of live.threads) {
+    const previous = before.get(thread.id);
+    if (
+      thread.pendingRuntimeRequest !== null ||
+      (previous !== undefined &&
+        // A full snapshot replaces every object, changed or not.
+        (previous.pendingRuntimeRequest !== null || sameData(previous, thread)))
+    ) {
+      continue;
+    }
+    threads.set(thread.id, { shown: previous ?? null, live: thread });
+  }
+  return showHeldRows(threads, live);
+}
+
+/** `live` with the held rows in place of their server versions. */
+function showHeldRows(
+  held: ReadonlyMap<ThreadId, HeldRow>,
+  live: OrchestrationV2ShellSnapshot | null,
+): ShellView {
+  if (live === null) return { shown: live, held: null };
+  const threads = new Map<ThreadId, HeldRow>();
+  const rows: Array<ThreadShell> = [];
+  for (const thread of live.threads) {
+    const hold = held.get(thread.id);
+    if (hold?.live !== thread) {
+      rows.push(thread);
+      continue;
+    }
+    threads.set(thread.id, hold);
+    if (hold.shown !== null) rows.push(hold.shown);
+  }
+  return threads.size === 0
+    ? { shown: live, held: null }
+    : { shown: { ...live, threads: rows }, held: { threads, source: live } };
 }
 
 /**
@@ -126,9 +200,10 @@ export function stepSteadyShells(
   };
   const show = (
     input: SteadyShellInput,
-    rest: Omit<SteadyShell, "shown" | "shownSequence" | "shownGeneration">,
+    rest: Omit<SteadyShell, "shown" | "shownSequence" | "shownGeneration" | "held">,
+    view: ShellView = { shown: input.snapshot, held: null },
   ): SteadyShell => ({
-    shown: input.snapshot,
+    ...view,
     shownSequence: input.serverSequence,
     shownGeneration: input.generation,
     ...rest,
@@ -162,6 +237,9 @@ export function stepSteadyShells(
       current.shown === null || (input.serverSequence === current.shownSequence && !newSnapshot);
     let mode: SteadyShellMode = resumed ? "waiting" : current.mode;
     if (mode === "following" && !isReady) mode = "waiting";
+    // A parked environment finished catching up after the update.
+    const late = mode === "parked" && input.status === "live";
+    if (late) mode = "following";
     const unconfirmed =
       input.status === "live" && local && (resumed ? input.active : current.unconfirmed);
     // The hold stops changes the user did not cause. After the user moves or removes a row,
@@ -172,9 +250,25 @@ export function stepSteadyShells(
     let next: SteadyShell;
     // A following environment that is finishing a sync it already showed holds the replayed
     // events until it is live, like any other replay.
-    if (local || userActed || (mode === "following" && input.status === "live")) {
-      if (userActed && input.status === "live") mode = "following";
+    if (userActed) {
+      if (input.status === "live") mode = "following";
       next = show(input, { mode, caughtUp, unconfirmed, rowActions });
+    } else if (late && !local && signals.onScreen) {
+      next = show(
+        input,
+        { mode, caughtUp, unconfirmed, rowActions },
+        holdChangedRows(current.shown, input.snapshot),
+      );
+    } else if (local || (mode === "following" && input.status === "live")) {
+      const view =
+        current.held === null || !signals.onScreen
+          ? undefined
+          : current.held.source === input.snapshot
+            ? { shown: current.shown, held: current.held }
+            : showHeldRows(current.held.threads, input.snapshot);
+      next = show(input, { mode, caughtUp, unconfirmed, rowActions }, view);
+      // Held rows show with the next update, such as the one after a resume.
+      waitingRows ||= mode === "waiting" && next.held !== null;
     } else if (!signals.onScreen && !partial) {
       mode = isReady ? "following" : "waiting";
       next = show(input, { mode, caughtUp, unconfirmed, rowActions });
@@ -197,23 +291,28 @@ export function stepSteadyShells(
     : null;
   let wakeAt: number | null = null;
   if (requested || (waitingRows && (!owed || now >= (releaseAt ?? now)))) {
-    // The one update: everything complete shows. What is still catching up is parked, or
-    // waits for one more update when the user asked for the latest rows.
+    // The one update: everything complete shows, rows a late catch-up held included. What is
+    // still catching up is parked, or waits for one more update when the user asked for it.
     releaseAt = null;
     for (const input of inputs) {
       const shell = shells.get(input.environmentId);
-      if (shell === undefined || shell.mode === "following") continue;
+      if (shell === undefined) continue;
+      const rowActions = input.status === "live" ? input.rowActions : shell.rowActions;
+      if (shell.mode === "following") {
+        if (shell.held !== null && input.status === "live") {
+          const { mode, caughtUp, unconfirmed } = shell;
+          put(input.environmentId, show(input, { mode, caughtUp, unconfirmed, rowActions }));
+        }
+        continue;
+      }
       const isReady = ready.has(input.environmentId);
       const mode: SteadyShellMode = isReady ? "following" : requested ? "waiting" : "parked";
       const rest = { mode, caughtUp: shell.caughtUp, unconfirmed: false };
       const complete = isReady || input.status !== "synchronizing";
       put(
         input.environmentId,
-        held.has(input.environmentId) && complete
-          ? show(input, {
-              ...rest,
-              rowActions: input.status === "live" ? input.rowActions : shell.rowActions,
-            })
+        (held.has(input.environmentId) || shell.held !== null) && complete
+          ? show(input, { ...rest, rowActions })
           : { ...shell, ...rest },
       );
     }
@@ -272,15 +371,16 @@ export function createSteadyShellAtoms<E>(input: {
   readonly foregroundAtom?: Atom.Atom<number>;
   /** Whether a list shows the rows. Without it, one always does. */
   readonly onScreenAtom?: Atom.Atom<boolean>;
+  /** Counts the user's requests for the latest rows. Without it, `latestRequestsAtom` is new. */
+  readonly requestsAtom?: Atom.Writable<number>;
 }) {
   const now = () => {
     // @effect-diagnostics-next-line globalDate:off - The release window is wall-clock time.
     return Date.now();
   };
-  const latestRequestsAtom = Atom.make(0).pipe(
-    Atom.keepAlive,
-    Atom.withLabel("steady-shells-latest-requests"),
-  );
+  const latestRequestsAtom =
+    input.requestsAtom ??
+    Atom.make(0).pipe(Atom.keepAlive, Atom.withLabel("steady-shells-latest-requests"));
   // Outlives the atom's rebuilds, and its unmount while no list is on screen.
   let state = EMPTY_STEADY_SHELLS_STATE;
   const stateAtom = Atom.make((get) => {
@@ -330,11 +430,26 @@ export function createSteadyShellAtoms<E>(input: {
     return false;
   }).pipe(Atom.withLabel("steady-shells-holding"));
 
+  // Kept while the members stay the same, so readers skip unrelated updates.
+  let late: ReadonlySet<EnvironmentId> = new Set();
+  const lateAtom = Atom.make((get) => {
+    const next = new Set<EnvironmentId>();
+    for (const [environmentId, shell] of get(stateAtom).shells) {
+      if (shell.held !== null) next.add(environmentId);
+    }
+    if (next.size !== late.size || [...next].some((environmentId) => !late.has(environmentId))) {
+      late = next;
+    }
+    return late;
+  }).pipe(Atom.withLabel("steady-shells-late"));
+
   return {
     /** The snapshot a thread list shows for an environment. */
     snapshotAtom,
     /** True while a list shows rows older than the server data the client holds. */
     holdingAtom,
+    /** Environments that caught up after the update and hold the rows that changed. */
+    lateAtom,
     /** Add one to show every environment's latest rows now, for a user who asks for them. */
     latestRequestsAtom,
   };

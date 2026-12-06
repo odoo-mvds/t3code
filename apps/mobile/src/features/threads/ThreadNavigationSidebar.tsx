@@ -12,6 +12,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
+import type { EnvironmentId } from "@t3tools/contracts";
 import type { OpenThread } from "../home/HostPressurePill";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
@@ -30,8 +31,8 @@ import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useProjects } from "../../state/entities";
+import { showLatestThreadRows } from "../../state/latest-thread-rows";
 import {
-  showLatestThreadRows,
   steadyLiveNavigationThreadShellsAtom,
   steadyNavigationThreadShellsAtom,
   useThreadListOnScreen,
@@ -147,7 +148,12 @@ export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
 
 function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const gt = useGT();
-  const searchHistory = useThreadSearchHistory(props.onSearchQueryChange);
+  // A search, like a filter, lists the latest rows.
+  const changeSearchQuery = (query: string) => {
+    showLatestThreadRows();
+    props.onSearchQueryChange(query);
+  };
+  const searchHistory = useThreadSearchHistory(changeSearchQuery);
   const rowLayout = useThreadRowLayout();
   const messages = useMessages();
   const floatingTabsEnabled = useAndroidFloatingTabs();
@@ -161,7 +167,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const listRef = useRef<LegendListRef>(null);
   const projects = useProjects();
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
-  useThreadListOnScreen(tabActive);
+  // The workspace keeps a hidden sidebar mounted.
+  useThreadListOnScreen(tabActive && props.visible);
   const threads = useAtomValueWhileVisible(
     props.searchQuery.trim().length > 0
       ? steadyLiveNavigationThreadShellsAtom
@@ -199,8 +206,16 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const availableEnvironmentIds = new Set(
     environments.map((environment) => environment.environmentId),
   );
-  const { options, setSelectedEnvironmentId, setSelectedProjectKey } =
-    useHomeListOptions(availableEnvironmentIds);
+  const listOptionControls = useHomeListOptions(availableEnvironmentIds);
+  const { options } = listOptionControls;
+  const setSelectedEnvironmentId = (value: EnvironmentId | null) => {
+    showLatestThreadRows();
+    listOptionControls.setSelectedEnvironmentId(value);
+  };
+  const setSelectedProjectKey = (value: string | null) => {
+    showLatestThreadRows();
+    listOptionControls.setSelectedProjectKey(value);
+  };
   const searchEnvironmentIds =
     options.selectedEnvironmentId === null
       ? workspaceEnvironments
@@ -256,6 +271,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     [projectScopes],
   );
   const selectedProjectScope = resolveHomeProjectFilterScope(projectScopes, projects, options);
+  const listScope = {
+    environmentId: options.selectedEnvironmentId,
+    projectRefs: selectedProjectScope?.projectRefs ?? null,
+  };
   // This map reaches LegendList's extraData, which re-renders every row whenever it changes
   // identity; the hook keeps it stable.
   const {
@@ -636,7 +655,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       onOpenSettings={props.onOpenSettings}
       search={{
         value: props.searchQuery,
-        onChangeText: props.onSearchQueryChange,
+        onChangeText: changeSearchQuery,
         placeholder: gt({ context: "search field placeholder" })`Search`,
         accessibilityLabel: gt`Search threads`,
       }}
@@ -750,6 +769,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             visible={props.visible}
             onOpenThread={props.onOpenThread}
             onClearanceChange={setNoticeClearance}
+            listScope={listScope}
           />
         </View>
       </>
@@ -813,6 +833,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         visible={props.visible}
         onOpenThread={props.onOpenThread}
         onClearanceChange={setNoticeClearance}
+        listScope={listScope}
       />
     </View>
   );

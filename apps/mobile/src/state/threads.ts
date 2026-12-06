@@ -10,7 +10,10 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
-import { createSteadyShellAtoms } from "@t3tools/client-runtime/state/shell";
+import {
+  createSteadyShellAtoms,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect } from "react";
@@ -19,6 +22,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
+import { latestThreadRowsRequestsAtom } from "./latest-thread-rows";
 import {
   pendingThreadCreationOutcomesAtom,
   selectThreadCreationDetail,
@@ -68,6 +72,7 @@ const steadyShells = createSteadyShellAtoms({
   rowActionsAtom: threadEnvironment.rowActionsAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
   foregroundAtom: foregroundReturnsAtom,
+  requestsAtom: latestThreadRowsRequestsAtom,
   onScreenAtom: Atom.make((get) => get(threadListsOnScreenAtom) > 0),
 });
 /**
@@ -75,11 +80,6 @@ const steadyShells = createSteadyShellAtoms({
  * wait so that a list changes once, not once per environment.
  */
 export const steadyShellsHoldingAtom = steadyShells.holdingAtom;
-
-/** Shows every environment's latest rows now, for a user who asks for them. */
-export function showLatestThreadRows() {
-  appAtomRegistry.update(steadyShells.latestRequestsAtom, (count) => count + 1);
-}
 
 /**
  * Marks a thread list on screen. While none is, rows show as they come, so a list the user
@@ -102,6 +102,35 @@ const steadyNavigationShells = createEnvironmentThreadShellAtoms({
 export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigationThreadShellsAtom;
 export const steadyLiveNavigationThreadShellsAtom =
   steadyNavigationShells.liveNavigationThreadShellsAtom;
+/** Environments that caught up after a list's update and keep the rows that changed. */
+export const lateThreadEnvironmentsAtom = steadyShells.lateAtom;
+
+const NO_THREADS: ReadonlyArray<EnvironmentThreadShell> = [];
+let previousLateThreads = NO_THREADS;
+/** Threads a late environment added that lists keep out until the user asks for them. */
+export const lateNewThreadShellsAtom = Atom.make((get) => {
+  const late = get(steadyShells.lateAtom);
+  let next = NO_THREADS;
+  if (late.size > 0) {
+    const listed = new Set(
+      get(steadyLiveNavigationThreadShellsAtom).map((thread) =>
+        scopedThreadKey(thread.environmentId, thread.id),
+      ),
+    );
+    next = get(environmentThreadShells.liveNavigationThreadShellsAtom).filter(
+      (thread) =>
+        late.has(thread.environmentId) &&
+        !listed.has(scopedThreadKey(thread.environmentId, thread.id)),
+    );
+  }
+  if (
+    next.length !== previousLateThreads.length ||
+    next.some((thread, index) => thread !== previousLateThreads[index])
+  ) {
+    previousLateThreads = next;
+  }
+  return previousLateThreads;
+}).pipe(Atom.withLabel("mobile-late-new-thread-shells"));
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,

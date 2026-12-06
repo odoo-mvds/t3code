@@ -1,5 +1,6 @@
 import { Keyboard } from "react-native";
 
+import { showLatestThreadRows } from "../../../state/latest-thread-rows";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useWorkspaceTabControls } from "./WorkspaceTabsContext";
 import type { WorkspaceTab } from "./workspace-tabs-state";
@@ -10,6 +11,8 @@ export function useSelectWorkspaceTab() {
   const { openWorkspaceTab } = useAdaptiveWorkspaceLayout();
   return (tab: WorkspaceTab | "settings") => {
     Keyboard.dismiss();
+    // Tapping Threads, also while it is open, lists the latest rows.
+    if (tab === "threads") showLatestThreadRows();
     openWorkspaceTab(tab);
     if (tab !== "settings") dispatch?.({ type: "select", tab });
   };

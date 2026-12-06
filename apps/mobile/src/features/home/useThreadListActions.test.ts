@@ -149,13 +149,15 @@ vi.mock("../../state/thread-order", () => ({
     };
   },
 }));
+vi.mock("../../state/latest-thread-rows", () => ({
+  showLatestThreadRows: () => {
+    state.holdingRows = state.heldReplay;
+  },
+}));
 vi.mock("../../state/threads", () => ({
   environmentThreadShells: { threadShellsAtom: "thread-shells" },
   steadyNavigationThreadShellsAtom: "thread-shells",
   steadyShellsHoldingAtom: "steady-shells-holding",
-  showLatestThreadRows: () => {
-    state.holdingRows = state.heldReplay;
-  },
   threadEnvironment: {
     pendingSyncAtom: () => "pending-sync",
     ...Object.fromEntries(

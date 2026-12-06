@@ -13577,5 +13577,14 @@
   "83eb023509d8d7e6": "Videos über 50 MB können nicht direkt geteilt werden. Sichere es stattdessen in Fotos oder teile einen temporären Link (Empfänger müssen diesen Server erreichen können).",
   "9c628cb3fde9da73": "Videos über 50 MB können nicht direkt geteilt werden. Speichere es stattdessen auf deinem Gerät oder teile einen temporären Link (Empfänger müssen diesen Server erreichen können).",
   "c8e72948aaef7156": "Gesichert",
-  "d7607321ec3bd1a8": "Sichern"
+  "d7607321ec3bd1a8": "Sichern",
+  "f8a658716ff894f0": [
+    [
+      "count",
+      "plural",
+      { "one": [["count"], " neuer Thread"], "other": [["count"], " neue Threads"] }
+    ]
+  ],
+  "2eafd95035dce76b": "Threads aktualisiert",
+  "adf8cfa05b3b9545": "Anzeigen"
 }

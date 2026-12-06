@@ -1,4 +1,9 @@
-import { EnvironmentId, type OrchestrationV2ShellSnapshot } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type OrchestrationV2ShellSnapshot,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -10,7 +15,7 @@ import {
   type SupervisorConnectionState,
 } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
-import { v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
+import { v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./shell.ts";
 import {
   createSteadyShellAtoms,
@@ -29,6 +34,16 @@ const CONFIRM = 2_000;
 const snapshot = (snapshotSequence: number): OrchestrationV2ShellSnapshot => ({
   ...v2ShellSnapshot,
   snapshotSequence,
+});
+type Thread = OrchestrationV2ShellSnapshot["threads"][number];
+const thread = (id: string, title = id): Thread => ({
+  ...v2ThreadShell,
+  id: ThreadId.make(id),
+  title,
+});
+const rows = (snapshotSequence: number, threads: ReadonlyArray<Thread>) => ({
+  ...snapshot(snapshotSequence),
+  threads,
 });
 type Phase = "connecting" | "synchronizing" | "disconnected" | "offline" | "live";
 /**
@@ -98,8 +113,20 @@ describe("stepSteadyShells", () => {
     expect(shown(state, A)).toBe(cached);
   });
 
-  it("stops waiting for a slow environment when the window ends, and parks it", () => {
-    const [cachedA, cachedB, liveA, liveB] = [snapshot(1), snapshot(2), snapshot(3), snapshot(4)];
+  it("holds only the rows a late environment changed, and shows its later changes", () => {
+    const [cachedA, liveA] = [snapshot(1), snapshot(3)];
+    const [kept, changed, removed] = [thread("kept"), thread("changed"), thread("removed")];
+    const [renamed, added] = [thread("changed", "Renamed"), thread("added")];
+    const asking: Thread = {
+      ...thread("asking"),
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("request"),
+        kind: "permission",
+        createdAt: v2ThreadShell.updatedAt,
+      },
+    };
+    const cachedB = rows(2, [kept, changed, removed]);
+    const liveB = rows(4, [kept, renamed, added, asking]);
     let state = stepSteadyShells(
       EMPTY_STEADY_SHELLS_STATE,
       [shell(A, cachedA, "connecting"), shell(B, cachedB, "connecting")],
@@ -113,13 +140,25 @@ describe("stepSteadyShells", () => {
     expect(shown(state, A)).toBe(liveA);
     expect(shown(state, B)).toBe(cachedB);
 
-    // B missed the update, so its rows wait for the user instead of moving the list again.
-    const late = [shell(A, liveA, "live"), shell(B, liveB, "live")];
-    state = stepSteadyShells(state, late, 9_000);
-    expect(shown(state, B)).toBe(cachedB);
+    // B missed the update. A removal and a row that asks the user show; a changed row keeps
+    // its place and a new one stays out, so the list does not move again.
+    state = stepSteadyShells(state, [shell(A, liveA, "live"), shell(B, liveB, "live")], 9_000);
+    expect(shown(state, B)?.threads).toEqual([kept, changed, asking]);
     expect(state.wakeAt).toBeNull();
-    state = stepSteadyShells(state, late, 9_100, signals(0, 1));
-    expect(shown(state, B)).toBe(liveB);
+
+    // A later change to a held row shows at once, like any live change.
+    const renamedAgain = thread("changed", "Renamed again");
+    const laterB = rows(5, [kept, renamedAgain, added, asking]);
+    state = stepSteadyShells(state, [shell(A, liveA, "live"), shell(B, laterB, "live")], 9_500);
+    expect(shown(state, B)?.threads).toEqual([kept, renamedAgain, asking]);
+
+    state = stepSteadyShells(
+      state,
+      [shell(A, liveA, "live"), shell(B, laterB, "live")],
+      9_600,
+      signals(0, 1),
+    );
+    expect(shown(state, B)).toBe(laterB);
   });
 
   it("follows a synchronized environment, and holds its rows again while it reconnects", () => {
@@ -249,8 +288,12 @@ describe("stepSteadyShells", () => {
       4_200, 4_700, 5_100, 5_600, 6_000, 6_500, 7_000, 7_600, 8_300, 9_000, 9_900, 11_000,
     ];
     const hosts = Array.from({ length: 13 }, (_, index) => EnvironmentId.make(`host-${index}`));
-    const before = hosts.map((_, index) => snapshot(index * 100));
-    const after = hosts.map((_, index) => snapshot(index * 100 + 1));
+    const old = hosts.map((_, index) => thread(`old-${index}`));
+    const before = hosts.map((_, index) => rows(index * 100, [old[index]!]));
+    // Each host brings one new chat.
+    const after = hosts.map((_, index) =>
+      rows(index * 100 + 1, [old[index]!, thread(`new-${index}`)]),
+    );
     const phases = hosts.map((): Phase => "connecting");
     const inputs = () =>
       hosts.map((host, index) =>
@@ -265,12 +308,18 @@ describe("stepSteadyShells", () => {
       0,
     );
     let moves = 0;
-    let onScreen = hosts.map((host) => shown(state, host));
+    const listed = () => hosts.flatMap((host) => shown(state, host)?.threads ?? []);
+    let onScreen = listed();
     const record = (next: SteadyShellsState) => {
       state = next;
-      const rows = hosts.map((host) => shown(state, host));
-      if (rows.some((value, index) => value !== onScreen[index])) moves += 1;
-      onScreen = rows;
+      const threads = listed();
+      if (
+        threads.length !== onScreen.length ||
+        threads.some((value, index) => value !== onScreen[index])
+      ) {
+        moves += 1;
+      }
+      onScreen = threads;
     };
     // Runs the steps the timer in `createSteadyShellAtoms` would, then the change at `time`.
     const at = (time: number, change: () => void, signal = signals(1)) => {
@@ -297,6 +346,10 @@ describe("stepSteadyShells", () => {
     expect(hosts.filter((host, index) => shown(state, host) === after[index]).length).toBe(
       inFirstUpdate,
     );
+    // The late hosts hold their new chats, which a list offers with a button.
+    expect(
+      hosts.slice(inFirstUpdate, 12).every((host) => state.shells.get(host)?.held != null),
+    ).toBe(true);
 
     // The late hosts are one request away.
     at(21_000, () => {}, signals(1, 1));
@@ -394,22 +447,24 @@ describe("createSteadyShellAtoms", () => {
     release();
   });
 
-  it("does not wait for a retry that waits out its delay, and parks it until a request", () => {
-    const { registry, steady, liveA, snapshots, shellStates, connections, release } = setup(
+  it("does not wait for a retry that waits out its delay, and holds its new rows until a request", () => {
+    const { registry, steady, liveA, cached, snapshots, shellStates, connections, release } = setup(
       retry("backoff"),
     );
     expect(registry.get(steady.snapshotAtom(A))).toBe(liveA);
 
-    const liveB = snapshot(4);
+    const liveB = { ...snapshot(4), threads: [...cached.get(B)!.threads, thread("new")] };
     registry.set(snapshots(B), liveB);
     registry.set(shellStates(B), { ...EMPTY_SHELL_STATE, status: "live", generation: 2 });
     registry.set(connections(B), connected);
-    expect(registry.get(steady.snapshotAtom(B))).not.toBe(liveB);
+    expect(registry.get(steady.snapshotAtom(B))?.threads).toEqual(cached.get(B)!.threads);
     expect(registry.get(steady.holdingAtom)).toBe(true);
+    expect([...registry.get(steady.lateAtom)]).toEqual([B]);
 
     registry.update(steady.latestRequestsAtom, (count) => count + 1);
     expect(registry.get(steady.snapshotAtom(B))).toBe(liveB);
     expect(registry.get(steady.holdingAtom)).toBe(false);
+    expect(registry.get(steady.lateAtom).size).toBe(0);
     release();
   });
 });

@@ -19,11 +19,8 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { deriveThreadArrangementSizing } from "../../lib/layout";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
-import {
-  showLatestThreadRows,
-  steadyNavigationThreadShellsAtom,
-  steadyShellsHoldingAtom,
-} from "../../state/threads";
+import { showLatestThreadRows } from "../../state/latest-thread-rows";
+import { steadyNavigationThreadShellsAtom, steadyShellsHoldingAtom } from "../../state/threads";
 import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import {
   showMoreOlderSettled,

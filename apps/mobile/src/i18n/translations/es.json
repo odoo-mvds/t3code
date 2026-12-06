@@ -13539,5 +13539,14 @@
   "83eb023509d8d7e6": "Los videos de más de 50 MB no se pueden compartir directamente. Guárdalo en Fotos o comparte un enlace temporal (los destinatarios deben poder acceder a este servidor).",
   "9c628cb3fde9da73": "Los videos de más de 50 MB no se pueden compartir directamente. Guárdalo en tu dispositivo o comparte un enlace temporal (los destinatarios deben poder acceder a este servidor).",
   "c8e72948aaef7156": "Guardado",
-  "d7607321ec3bd1a8": "Guardar"
+  "d7607321ec3bd1a8": "Guardar",
+  "f8a658716ff894f0": [
+    [
+      "count",
+      "plural",
+      { "one": [["count"], " hilo nuevo"], "other": [["count"], " hilos nuevos"] }
+    ]
+  ],
+  "2eafd95035dce76b": "Hilos actualizados",
+  "adf8cfa05b3b9545": "Mostrar"
 }

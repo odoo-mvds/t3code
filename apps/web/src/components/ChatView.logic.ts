@@ -187,10 +187,18 @@ export function shouldOpenProactivePullRequest(
   return targetKey !== null && targetKey !== previousTargetKey;
 }
 
+export function shouldOpenProactiveSubagents(
+  previousSubagentsKey: string | null | undefined,
+  subagentsKey: string | null,
+): boolean {
+  return subagentsKey !== null && subagentsKey !== previousSubagentsKey;
+}
+
 interface ProactivePanelObservation {
   threadKey: string;
   runningTurnId: RunId | null | undefined;
   targetKey: string | null | undefined;
+  subagentsKey: string | null | undefined;
   userActionTurnId: RunId | null;
   userActionRevision: number;
 }
@@ -206,6 +214,7 @@ export function observeProactivePanelUserChoice(
     threadKey: input.threadKey,
     runningTurnId: sameThread ? previous.runningTurnId : undefined,
     targetKey: sameThread ? previous.targetKey : undefined,
+    subagentsKey: sameThread ? previous.subagentsKey : undefined,
     userActionTurnId: input.runningTurnId ?? (sameThread ? previous.userActionTurnId : null),
     userActionRevision:
       !sameThread || newTurn ? input.userActionRevision : previous.userActionRevision,

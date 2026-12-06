@@ -427,7 +427,7 @@ export function readDelegatedUnderParent(): ReadonlySet<string> {
   return appAtomRegistry.get(environmentThreadShells.delegatedUnderParentAtom);
 }
 
-function shellParentThreadId(
+export function shellParentThreadId(
   thread: Pick<OrchestrationV2ThreadShell, "forkedFrom" | "lineage">,
 ): ThreadId | null {
   return thread.forkedFrom?.type === "run"
@@ -493,6 +493,64 @@ export function useThreadRelationshipShells(
   return useAtomValue(relationshipShellsAtomFamily(threadKey(ref)));
 }
 
+/** Retains every loaded shell sharing this thread's lineage root plus immediate relations. */
+export function selectThreadFamilyShells(
+  threadId: ThreadId,
+  projection: Pick<ThreadStructure, "thread" | "subagents" | "contextTransfers"> | null,
+  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+): ReadonlyArray<OrchestrationV2ThreadShell> {
+  const immediate = selectThreadRelationshipShells(threadId, projection, threads);
+  const current = projection?.thread ?? threads.find((thread) => thread.id === threadId) ?? null;
+  const rootThreadId = current?.lineage.rootThreadId ?? threadId;
+  const seen = new Set<ThreadId>(immediate.map((thread) => thread.id));
+  const result = [...immediate];
+  for (const thread of threads) {
+    if (seen.has(thread.id)) continue;
+    if (thread.lineage.rootThreadId === rootThreadId) {
+      seen.add(thread.id);
+      result.push(thread);
+    }
+  }
+  return result;
+}
+
+const familyShellsAtomFamily = Atom.family((key: string) => {
+  const ref = parseThreadKey(key);
+  let previous: ReadonlyArray<OrchestrationV2ThreadShell> = [];
+  return Atom.make((get) => {
+    const next = selectThreadFamilyShells(
+      ref.threadId,
+      get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null,
+      get(environmentThreadShells.environmentThreadsAtom(ref.environmentId)),
+    ).map(
+      (thread) =>
+        get(
+          environmentThreadShells.quietThreadShellAtom({
+            environmentId: ref.environmentId,
+            threadId: thread.id,
+          }),
+        )?.source ?? thread,
+    );
+    if (arrayElementsEqual(previous, next)) return previous;
+    previous = next;
+    return next;
+  }).pipe(Atom.withLabel(`web-thread-family-shells:${key}`));
+});
+
+const EMPTY_FAMILY_SHELLS: ReadonlyArray<OrchestrationV2ThreadShell> = [];
+const EMPTY_FAMILY_SHELLS_ATOM = Atom.make(EMPTY_FAMILY_SHELLS);
+
+export function useThreadFamilyShells(
+  ref: ScopedThreadRef | null,
+): ReadonlyArray<OrchestrationV2ThreadShell> {
+  return useAtomValue(
+    ref === null ? EMPTY_FAMILY_SHELLS_ATOM : familyShellsAtomFamily(threadKey(ref)),
+  );
+}
+
+const EMPTY_NODE_ID_SET: ReadonlySet<NodeId> = new Set();
+const EMPTY_NODE_ID_SET_ATOM = Atom.make(EMPTY_NODE_ID_SET);
+
 const reopenedRemoteTasksAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
   return Atom.make((get) => {
@@ -518,8 +576,10 @@ const reopenedRemoteTasksAtomFamily = Atom.family((key: string) => {
 });
 
 /** Remote tasks that finished but whose thread on a connected environment is at work again. */
-export function useReopenedRemoteTasks(ref: ScopedThreadRef): ReadonlySet<NodeId> {
-  return useAtomValue(reopenedRemoteTasksAtomFamily(threadKey(ref)));
+export function useReopenedRemoteTasks(ref: ScopedThreadRef | null): ReadonlySet<NodeId> {
+  return useAtomValue(
+    ref === null ? EMPTY_NODE_ID_SET_ATOM : reopenedRemoteTasksAtomFamily(threadKey(ref)),
+  );
 }
 
 interface SubagentChild {

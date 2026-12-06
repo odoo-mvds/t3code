@@ -13,6 +13,7 @@ import {
   observeProactivePanelUserChoice,
   resolveProactiveTurnDiffAction,
   shouldOpenProactivePullRequest,
+  shouldOpenProactiveSubagents,
   shouldOpenProactiveTurnDiff,
   shouldRetargetThreadPullRequestPanel,
 } from "../components/ChatView.logic";
@@ -21,9 +22,9 @@ import {
 const observedThreadPullRequests = new Map<string, ThreadLinkedPullRequest | null>();
 
 /**
- * Opens the right panel on its own when there is something new to look at: a
- * change request linked to the thread, or the diff of a turn that just
- * completed. A panel the user opened or closed since wins; see
+ * Opens the right panel on its own when there is something new to look at:
+ * subagents, a change request linked to the thread, or the diff of a turn that
+ * just completed. A panel the user opened or closed since wins; see
  * observeProactivePanelUserChoice.
  */
 export function useProactivePanels(input: {
@@ -44,6 +45,8 @@ export function useProactivePanels(input: {
   readonly supportsPullRequests: boolean;
   readonly pullRequestsSurfaceAvailable: boolean;
   readonly visiblePullRequestCount: number;
+  readonly subagentsKey: string | null;
+  readonly hasActiveSubagents: boolean;
   readonly onDiffPanelOpen: (() => void) | undefined;
 }) {
   const {
@@ -63,6 +66,8 @@ export function useProactivePanels(input: {
     supportsPullRequests,
     pullRequestsSurfaceAvailable,
     visiblePullRequestCount,
+    subagentsKey: proactiveSubagentsKey,
+    hasActiveSubagents,
     onDiffPanelOpen,
   } = input;
   const proactivePanelObservationRef = useRef<ReturnType<
@@ -70,7 +75,7 @@ export function useProactivePanels(input: {
   > | null>(null);
   const threadKey = threadRef ? scopedThreadKey(threadRef) : null;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens proactive surfaces in the right panel store as runs and linked PRs change
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens proactive surfaces in the right panel store as runs, subagents, and linked PRs change
   useEffect(() => {
     if (threadKey === null || threadRef === null) {
       proactivePanelObservationRef.current = null;
@@ -86,6 +91,7 @@ export function useProactivePanels(input: {
     const {
       runningTurnId: previousRunningTurnId,
       targetKey: previousTargetKey,
+      subagentsKey: previousSubagentsKey,
       userActionRevision,
     } = observation;
     const openSurface = selectActiveRightPanelSurface(panels.byThreadKey, threadRef);
@@ -116,17 +122,43 @@ export function useProactivePanels(input: {
       proactivePanelsEnabled &&
       shouldOpenProactivePullRequest(previousTargetKey, proactivePullRequestsKey);
     const shouldDeferLink = eligibleLink && !pullRequestsCapabilityKnown;
+    const eligibleSubagents =
+      proactivePanelsEnabled &&
+      shouldOpenProactiveSubagents(previousSubagentsKey, proactiveSubagentsKey);
+    // Wait for thread detail before committing null subagents, and wait for PR capability
+    // when a linked PR would take precedence over settled subagents.
+    const shouldDeferSubagents =
+      proactivePanelsEnabled &&
+      ((proactiveSubagentsKey === null && threadDetailLoading) ||
+        (eligibleSubagents &&
+          proactiveSubagentsKey !== null &&
+          !hasActiveSubagents &&
+          shouldDeferLink));
     proactivePanelObservationRef.current = {
       ...observation,
       targetKey: shouldDeferLink ? (previousTargetKey ?? null) : proactivePullRequestsKey,
+      subagentsKey: shouldDeferSubagents ? previousSubagentsKey : proactiveSubagentsKey,
     };
-    if (eligibleLink && pullRequestsCapabilityKnown) {
+    let openedProactive = false;
+    const openSubagentsFirst =
+      eligibleSubagents &&
+      proactiveSubagentsKey !== null &&
+      !shouldDeferSubagents &&
+      (hasActiveSubagents || !eligibleLink);
+    if (openSubagentsFirst) {
+      openedProactive = panels.openProactive(
+        threadRef,
+        { kind: "subagents", key: proactiveSubagentsKey },
+        userActionRevision,
+      );
+    }
+    if (!openedProactive && eligibleLink && pullRequestsCapabilityKnown) {
       if (
         !followSelectedPullRequest &&
         pullRequestsSurfaceAvailable &&
         (visiblePullRequestCount > 1 || !hasLinkedPullRequestDetail || !supportsPullRequests)
       ) {
-        panels.openProactive(
+        openedProactive = panels.openProactive(
           threadRef,
           { id: "pull-requests", kind: "pull-requests" },
           userActionRevision,
@@ -136,12 +168,25 @@ export function useProactivePanels(input: {
         supportsPullRequests &&
         linkedThreadPullRequest !== null
       ) {
-        panels.openProactive(
+        openedProactive = panels.openProactive(
           threadRef,
           pullRequestSurface(withPullRequestUrlHost(linkedThreadPullRequest)),
           userActionRevision,
         );
       }
+    }
+    if (
+      !openedProactive &&
+      eligibleSubagents &&
+      proactiveSubagentsKey !== null &&
+      !shouldDeferSubagents &&
+      !openSubagentsFirst
+    ) {
+      panels.openProactive(
+        threadRef,
+        { kind: "subagents", key: proactiveSubagentsKey },
+        userActionRevision,
+      );
     }
     if (threadDetailLoading) return;
 
@@ -157,6 +202,7 @@ export function useProactivePanels(input: {
     const eligibleCompletion =
       proactivePanelsEnabled &&
       newlyCompletedTurnId !== null &&
+      !hasActiveSubagents &&
       !(
         proactivePullRequestsKey !== null &&
         (!pullRequestsCapabilityKnown || supportsPullRequests || pullRequestsSurfaceAvailable)
@@ -193,6 +239,7 @@ export function useProactivePanels(input: {
     activeLatestRun?.status,
     activeRunningTurnId,
     clientSettingsHydrated,
+    hasActiveSubagents,
     hasLinkedPullRequestDetail,
     isGitRepo,
     latestRunSettled,
@@ -200,6 +247,7 @@ export function useProactivePanels(input: {
     onDiffPanelOpen,
     proactivePanelsEnabledSetting,
     proactivePullRequestsKey,
+    proactiveSubagentsKey,
     pullRequestsCapabilityKnown,
     pullRequestsSurfaceAvailable,
     supportsPullRequests,

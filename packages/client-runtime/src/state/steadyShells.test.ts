@@ -115,8 +115,15 @@ describe("stepSteadyShells", () => {
 
   it("holds only the rows a late environment changed, and shows its later changes", () => {
     const [cachedA, liveA] = [snapshot(1), snapshot(3)];
-    const [kept, changed, removed] = [thread("kept"), thread("changed"), thread("removed")];
+    const [kept, seen, changed, removed] = [
+      thread("kept"),
+      thread("seen"),
+      thread("changed"),
+      thread("removed"),
+    ];
     const [renamed, added] = [thread("changed", "Renamed"), thread("added")];
+    // Opens rank search only; a list row does not show them.
+    const opened: Thread = { ...seen, opens: { openedAt: 1, score: 1, picks: [] } };
     const asking: Thread = {
       ...thread("asking"),
       pendingRuntimeRequest: {
@@ -125,8 +132,8 @@ describe("stepSteadyShells", () => {
         createdAt: v2ThreadShell.updatedAt,
       },
     };
-    const cachedB = rows(2, [kept, changed, removed]);
-    const liveB = rows(4, [kept, renamed, added, asking]);
+    const cachedB = rows(2, [kept, seen, changed, removed]);
+    const liveB = rows(4, [kept, opened, renamed, added, asking]);
     let state = stepSteadyShells(
       EMPTY_STEADY_SHELLS_STATE,
       [shell(A, cachedA, "connecting"), shell(B, cachedB, "connecting")],
@@ -140,17 +147,17 @@ describe("stepSteadyShells", () => {
     expect(shown(state, A)).toBe(liveA);
     expect(shown(state, B)).toBe(cachedB);
 
-    // B missed the update. A removal and a row that asks the user show; a changed row keeps
-    // its place and a new one stays out, so the list does not move again.
+    // B missed the update. A removal, a row that asks the user and an open show; a changed
+    // row keeps its place and a new one stays out, so the list does not move again.
     state = stepSteadyShells(state, [shell(A, liveA, "live"), shell(B, liveB, "live")], 9_000);
-    expect(shown(state, B)?.threads).toEqual([kept, changed, asking]);
+    expect(shown(state, B)?.threads).toEqual([kept, opened, changed, asking]);
     expect(state.wakeAt).toBeNull();
 
     // A later change to a held row shows at once, like any live change.
     const renamedAgain = thread("changed", "Renamed again");
-    const laterB = rows(5, [kept, renamedAgain, added, asking]);
+    const laterB = rows(5, [kept, opened, renamedAgain, added, asking]);
     state = stepSteadyShells(state, [shell(A, liveA, "live"), shell(B, laterB, "live")], 9_500);
-    expect(shown(state, B)?.threads).toEqual([kept, renamedAgain, asking]);
+    expect(shown(state, B)?.threads).toEqual([kept, opened, renamedAgain, asking]);
 
     state = stepSteadyShells(
       state,
@@ -351,12 +358,18 @@ describe("stepSteadyShells", () => {
       hosts.slice(inFirstUpdate, 12).every((host) => state.shells.get(host)?.held != null),
     ).toBe(true);
 
-    // The late hosts are one request away.
-    at(21_000, () => {}, signals(1, 1));
-    expect(hosts.slice(0, 12).every((host, index) => shown(state, host) === after[index])).toBe(
-      true,
-    );
-    expect(shown(state, hosts[12]!)).toBe(before[12]);
+    // The late hosts are one request away, or one search: its results read live rows, and the
+    // held list goes off screen meanwhile.
+    const late = state;
+    for (const signal of [signals(1, 1), signals(1, 0, false)]) {
+      state = late;
+      at(21_000, () => {}, signal);
+      expect(hosts.slice(0, 12).every((host, index) => shown(state, host) === after[index])).toBe(
+        true,
+      );
+      expect([...state.shells.values()].every((value) => value.held === null)).toBe(true);
+      expect(shown(state, hosts[12]!)).toBe(before[12]);
+    }
   });
 });
 
@@ -459,7 +472,7 @@ describe("createSteadyShellAtoms", () => {
     registry.set(connections(B), connected);
     expect(registry.get(steady.snapshotAtom(B))?.threads).toEqual(cached.get(B)!.threads);
     expect(registry.get(steady.holdingAtom)).toBe(true);
-    expect([...registry.get(steady.lateAtom)]).toEqual([B]);
+    expect([...registry.get(steady.lateAtom)]).toEqual([[B, new Set([ThreadId.make("new")])]]);
 
     registry.update(steady.latestRequestsAtom, (count) => count + 1);
     expect(registry.get(steady.snapshotAtom(B))).toBe(liveB);

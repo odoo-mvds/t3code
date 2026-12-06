@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Toast } from "../../components/ui/Toast";
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import { showLatestThreadRows } from "../../state/latest-thread-rows";
-import { lateNewThreadShellsAtom, lateThreadEnvironmentsAtom } from "../../state/threads";
+import { lateThreadsAtom } from "../../state/threads";
 import {
   useDeviceType,
   useDuoBottomBarInset,
@@ -39,7 +39,7 @@ export function ThreadUndoNotice(props: {
   readonly visible: boolean;
   readonly onOpenThread: OpenThread;
   readonly onClearanceChange: (clearance: number) => void;
-  /** The list's filter, so late threads it does not show are not offered. */
+  /** The list's filter, so held rows it does not show are not offered. */
   readonly listScope: {
     readonly environmentId: EnvironmentId | null;
     readonly projectRefs: ReadonlyArray<{
@@ -49,21 +49,19 @@ export function ThreadUndoNotice(props: {
   };
 }) {
   const gt = useGT();
-  const lateEnvironments = useAtomValue(lateThreadEnvironmentsAtom);
-  const lateThreads = useAtomValue(lateNewThreadShellsAtom);
+  const lateThreads = useAtomValue(lateThreadsAtom);
   const { environmentId, projectRefs } = props.listScope;
   const projectKeys =
     projectRefs === null
       ? null
       : new Set(projectRefs.map((ref) => scopedProjectKey(ref.environmentId, ref.projectId)));
-  const late =
-    environmentId === null ? lateEnvironments.size > 0 : lateEnvironments.has(environmentId);
-  const count = lateThreads.filter(
-    (thread) =>
+  const scopedLateThreads = lateThreads.filter(
+    ({ thread }) =>
       (environmentId === null || thread.environmentId === environmentId) &&
       (projectKeys === null ||
         projectKeys.has(scopedProjectKey(thread.environmentId, thread.projectId))),
-  ).length;
+  );
+  const count = scopedLateThreads.filter((late) => late.added).length;
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const notice = useThreadUndoNotice();
   const insets = useSafeAreaInsets();
@@ -137,7 +135,7 @@ export function ThreadUndoNotice(props: {
         reportClearance();
       }}
     >
-      {notice === null && late ? (
+      {notice === null && scopedLateThreads.length > 0 ? (
         <Toast
           message={
             count > 0
@@ -147,6 +145,8 @@ export function ThreadUndoNotice(props: {
           action={{
             label: gt({ context: "button, shows the latest threads in the list" })`Show`,
             onPress: showLatestThreadRows,
+            // This notice stays until tapped, so it keeps a full-size target.
+            size: "default",
           }}
           onCollapsedHeightChange={(height) => {
             pillHeight.current = height;

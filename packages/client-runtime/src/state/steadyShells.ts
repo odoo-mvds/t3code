@@ -4,8 +4,9 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
-import { sameData } from "./sameData.ts";
+import { shellRuntime, threadRuntimeIsActive } from "./models.ts";
 import type { EnvironmentShellState, EnvironmentShellStatus } from "./shell.ts";
+import { sameQuietThread } from "./threadShell.ts";
 
 /**
  * How long fresh rows wait for environments that are still catching up. Each environment gets
@@ -133,7 +134,7 @@ interface ShellView {
 
 /**
  * Holds the rows that `live` changed or added since `shown`. Rows that ask the user for
- * something, or did, show at once.
+ * something, or did, show at once, and so do changes a list row does not show.
  */
 function holdChangedRows(
   shown: OrchestrationV2ShellSnapshot | null,
@@ -148,7 +149,8 @@ function holdChangedRows(
       thread.pendingRuntimeRequest !== null ||
       (previous !== undefined &&
         // A full snapshot replaces every object, changed or not.
-        (previous.pendingRuntimeRequest !== null || sameData(previous, thread)))
+        (previous.pendingRuntimeRequest !== null ||
+          sameQuietThread(previous, thread, threadRuntimeIsActive(shellRuntime(thread)))))
     ) {
       continue;
     }
@@ -430,14 +432,25 @@ export function createSteadyShellAtoms<E>(input: {
     return false;
   }).pipe(Atom.withLabel("steady-shells-holding"));
 
-  // Kept while the members stay the same, so readers skip unrelated updates.
-  let late: ReadonlySet<EnvironmentId> = new Set();
+  // Kept while the held rows stay the same, so readers skip unrelated updates.
+  let late: ReadonlyMap<EnvironmentId, ReadonlySet<ThreadId>> = new Map();
   const lateAtom = Atom.make((get) => {
-    const next = new Set<EnvironmentId>();
+    const next = new Map<EnvironmentId, ReadonlySet<ThreadId>>();
     for (const [environmentId, shell] of get(stateAtom).shells) {
-      if (shell.held !== null) next.add(environmentId);
+      if (shell.held === null) continue;
+      const held = [...shell.held.threads.keys()];
+      const previous = late.get(environmentId);
+      next.set(
+        environmentId,
+        previous?.size === held.length && held.every((threadId) => previous.has(threadId))
+          ? previous
+          : new Set(held),
+      );
     }
-    if (next.size !== late.size || [...next].some((environmentId) => !late.has(environmentId))) {
+    if (
+      next.size !== late.size ||
+      [...next].some(([environmentId, threads]) => late.get(environmentId) !== threads)
+    ) {
       late = next;
     }
     return late;
@@ -448,7 +461,7 @@ export function createSteadyShellAtoms<E>(input: {
     snapshotAtom,
     /** True while a list shows rows older than the server data the client holds. */
     holdingAtom,
-    /** Environments that caught up after the update and hold the rows that changed. */
+    /** Environments that caught up after the update, with the rows they hold back. */
     lateAtom,
     /** Add one to show every environment's latest rows now, for a user who asks for them. */
     latestRequestsAtom,

@@ -100,37 +100,54 @@ const steadyNavigationShells = createEnvironmentThreadShellAtoms({
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });
 export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigationThreadShellsAtom;
-export const steadyLiveNavigationThreadShellsAtom =
-  steadyNavigationShells.liveNavigationThreadShellsAtom;
-/** Environments that caught up after a list's update and keep the rows that changed. */
+/** Search lists read the live rows, so a match that arrives while searching shows. */
+export const searchThreadShellsAtom = environmentThreadShells.liveNavigationThreadShellsAtom;
+/** Environments that caught up after a list's update, with the rows they hold back. */
 export const lateThreadEnvironmentsAtom = steadyShells.lateAtom;
 
-const NO_THREADS: ReadonlyArray<EnvironmentThreadShell> = [];
-let previousLateThreads = NO_THREADS;
-/** Threads a late environment added that lists keep out until the user asks for them. */
-export const lateNewThreadShellsAtom = Atom.make((get) => {
+/** A row a late environment holds back. `added`: lists do not show it yet. */
+export interface LateThread {
+  readonly thread: EnvironmentThreadShell;
+  readonly added: boolean;
+}
+const NO_LATE_THREADS: ReadonlyArray<LateThread> = [];
+let previousLateThreads = NO_LATE_THREADS;
+/**
+ * The rows late environments hold back, as lists show them now or after the user asks. Rows no
+ * list shows (archived, under a parent, hidden by a tag) are left out.
+ */
+export const lateThreadsAtom = Atom.make((get) => {
   const late = get(steadyShells.lateAtom);
-  let next = NO_THREADS;
+  let next = NO_LATE_THREADS;
   if (late.size > 0) {
-    const listed = new Set(
-      get(steadyLiveNavigationThreadShellsAtom).map((thread) =>
-        scopedThreadKey(thread.environmentId, thread.id),
-      ),
-    );
-    next = get(environmentThreadShells.liveNavigationThreadShellsAtom).filter(
-      (thread) =>
-        late.has(thread.environmentId) &&
-        !listed.has(scopedThreadKey(thread.environmentId, thread.id)),
-    );
+    const held = (thread: EnvironmentThreadShell) =>
+      late.get(thread.environmentId)?.has(thread.id) === true;
+    const rows: Array<LateThread> = [];
+    const listed = new Set<string>();
+    for (const thread of get(steadyNavigationThreadShellsAtom)) {
+      if (!held(thread)) continue;
+      listed.add(scopedThreadKey(thread.environmentId, thread.id));
+      rows.push({ thread, added: false });
+    }
+    for (const thread of get(environmentThreadShells.navigationThreadShellsAtom)) {
+      if (held(thread) && !listed.has(scopedThreadKey(thread.environmentId, thread.id))) {
+        rows.push({ thread, added: true });
+      }
+    }
+    next = rows;
   }
   if (
     next.length !== previousLateThreads.length ||
-    next.some((thread, index) => thread !== previousLateThreads[index])
+    next.some(
+      (row, index) =>
+        row.thread !== previousLateThreads[index]?.thread ||
+        row.added !== previousLateThreads[index]?.added,
+    )
   ) {
     previousLateThreads = next;
   }
   return previousLateThreads;
-}).pipe(Atom.withLabel("mobile-late-new-thread-shells"));
+}).pipe(Atom.withLabel("mobile-late-threads"));
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,

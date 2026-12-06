@@ -33,7 +33,7 @@ import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useProjects } from "../../state/entities";
 import { showLatestThreadRows } from "../../state/latest-thread-rows";
 import {
-  steadyLiveNavigationThreadShellsAtom,
+  searchThreadShellsAtom,
   steadyNavigationThreadShellsAtom,
   useThreadListOnScreen,
 } from "../../state/threads";
@@ -148,12 +148,7 @@ export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
 
 function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const gt = useGT();
-  // A search, like a filter, lists the latest rows.
-  const changeSearchQuery = (query: string) => {
-    showLatestThreadRows();
-    props.onSearchQueryChange(query);
-  };
-  const searchHistory = useThreadSearchHistory(changeSearchQuery);
+  const searchHistory = useThreadSearchHistory(props.onSearchQueryChange);
   const rowLayout = useThreadRowLayout();
   const messages = useMessages();
   const floatingTabsEnabled = useAndroidFloatingTabs();
@@ -167,12 +162,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const listRef = useRef<LegendListRef>(null);
   const projects = useProjects();
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
-  // The workspace keeps a hidden sidebar mounted.
-  useThreadListOnScreen(tabActive && props.visible);
+  const searching = props.searchQuery.trim().length > 0;
+  // The workspace keeps a hidden sidebar mounted. Search results read live rows, so the held
+  // list is off screen and catches up meanwhile.
+  useThreadListOnScreen(tabActive && props.visible && !searching);
   const threads = useAtomValueWhileVisible(
-    props.searchQuery.trim().length > 0
-      ? steadyLiveNavigationThreadShellsAtom
-      : steadyNavigationThreadShellsAtom,
+    searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
     tabActive,
   );
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
@@ -655,7 +650,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       onOpenSettings={props.onOpenSettings}
       search={{
         value: props.searchQuery,
-        onChangeText: changeSearchQuery,
+        onChangeText: props.onSearchQueryChange,
         placeholder: gt({ context: "search field placeholder" })`Search`,
         accessibilityLabel: gt`Search threads`,
       }}

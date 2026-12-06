@@ -25,7 +25,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { AppText } from "./AppText";
-import { Button } from "./Button";
+import { Button, type ButtonProps } from "./Button";
 import { GlassSurface } from "./GlassSurface";
 import { useControlTheme } from "./useControlTheme";
 import { IconButton } from "./IconButton";
@@ -38,7 +38,12 @@ export type ToastProps = {
   readonly singleLine?: boolean;
   readonly tone?: "default" | "success" | "warning" | "danger";
   readonly busy?: boolean;
-  readonly action?: { readonly label: string; readonly onPress: () => void };
+  readonly action?: {
+    readonly label: string;
+    readonly onPress: () => void;
+    /** Compact on iOS by default. */
+    readonly size?: ButtonProps["size"];
+  };
   /** Details a chevron beside the message reveals below it while `expanded`. */
   readonly children?: ReactNode;
   readonly expanded?: boolean;
@@ -74,7 +79,7 @@ function ToastContent(props: ToastProps & { readonly glassReady?: boolean }) {
     <Button
       label={props.action.label}
       onPress={props.action.onPress}
-      size={Platform.OS === "ios" ? "compact" : "default"}
+      size={props.action.size ?? (Platform.OS === "ios" ? "compact" : "default")}
     />
   ) : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- announces the toast message to VoiceOver through AccessibilityInfo
@@ -103,7 +108,10 @@ function ToastContent(props: ToastProps & { readonly glassReady?: boolean }) {
           className={cn(
             "flex-row items-center gap-3",
             // Match the leading inset to the action label's, which sits inside the button's padding.
-            Platform.OS === "ios" && inlineAction && action && "pl-5",
+            Platform.OS === "ios" &&
+              inlineAction &&
+              action &&
+              (props.action?.size === "default" ? "pl-6" : "pl-5"),
             Platform.OS === "ios" && props.onExpandedChange && "pl-3",
           )}
         >

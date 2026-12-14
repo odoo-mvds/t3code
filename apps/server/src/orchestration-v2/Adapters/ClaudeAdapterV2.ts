@@ -57,7 +57,6 @@ import {
   type CanUseTool,
   type ElicitationRequest,
   type ElicitationResult,
-  forkSession as forkClaudeSession,
   type EffortLevel,
   type ForkSessionOptions,
   type ForkSessionResult,
@@ -191,6 +190,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { forkClaudeSession } from "../../claudeHistoryWorker.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import {
   claudeProgramReader,
@@ -1599,6 +1599,10 @@ const decodeClaudeHistoryFork = Schema.decodeUnknownEffect(
   ),
 );
 
+const decodeClaudeHistoryMessageId = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ messageId: Schema.optionalKey(Schema.String) })),
+);
+
 const decodeClaudeHistoryMessages = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Array(
@@ -1734,7 +1738,7 @@ const claudeConfigDirOf = (
 // The SDK reads CLAUDE_CONFIG_DIR from process.env. Isolate custom homes in a
 // worker so concurrent providers keep the server's environment.
 const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
-  readonly method: "forkSession" | "getSessionMessages";
+  readonly method: "forkSession" | "getSessionMessages" | "messageIdInSession";
   readonly sessionId: string;
   readonly options?: ForkSessionOptions;
   readonly environment: NodeJS.ProcessEnv;
@@ -2511,11 +2515,62 @@ export const layerQueryRunner: Layer.Layer<
       } satisfies ClaudeAgentSdkQuerySession;
     });
 
+    // The CLI resumes only the chain behind the newest compaction, and a fork gives every message a
+    // new uuid. Either leaves a head pinned by a rollback out of reach, and every later turn fails.
+    const reachPinnedHead = (input: ClaudeAgentSdkQueryOpenInput) => {
+      const { resumeSessionAt: head, ...options } = input.options;
+      if (options.resume === undefined || head === undefined) return Effect.succeed(input);
+      const worker = { sessionId: options.resume, environment: options.env ?? hostEnvironment };
+      const sessionDir = options.cwd === undefined ? {} : { dir: options.cwd };
+      return Effect.gen(function* () {
+        const messages = yield* runClaudeWorker({
+          ...worker,
+          method: "getSessionMessages",
+          options: sessionDir,
+        }).pipe(Effect.flatMap(decodeClaudeHistoryMessages));
+        const reachable = (uuid: string) => messages.some((message) => message.uuid === uuid);
+        if (reachable(head)) return input;
+        const { messageId } = yield* runClaudeWorker({
+          ...worker,
+          method: "messageIdInSession",
+          options: { upToMessageId: head },
+        }).pipe(Effect.flatMap(decodeClaudeHistoryMessageId));
+        if (messageId !== undefined && reachable(messageId)) {
+          return { ...input, options: { ...options, resumeSessionAt: messageId } };
+        }
+        // The adapter adopts the fork's id from the init message, as it does after /clear.
+        const forked = yield* forkClaudeSessionInWorker({
+          ...worker,
+          options: { ...sessionDir, upToMessageId: messageId ?? head },
+          threadId: input.threadId,
+          providerSessionId: input.providerSessionId,
+        });
+        yield* Effect.logInfo("orchestration-v2.claude-pinned-head-forked", {
+          threadId: input.threadId,
+          fromSessionId: worker.sessionId,
+          toSessionId: forked.sessionId,
+        });
+        return { ...input, options: { ...options, resume: forked.sessionId } };
+      }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(Path.Path, path),
+        // The CLI still names a conversation it cannot resume, so a failed repair opens as before.
+        Effect.catch((cause) =>
+          Effect.logWarning("orchestration-v2.claude-pinned-head-unreachable", {
+            threadId: input.threadId,
+            cause,
+          }).pipe(Effect.as(input)),
+        ),
+      );
+    };
+
     return ClaudeAgentSdkQueryRunner.of({
       allocateSessionId: random.uuidV4(),
       open: Effect.fn("ClaudeAgentSdkQueryRunner.open")(function* (
-        input: ClaudeAgentSdkQueryOpenInput,
+        unresolvedInput: ClaudeAgentSdkQueryOpenInput,
       ) {
+        // Once for both attempts: a second fork would copy the transcript again.
+        const input = yield* reachPinnedHead(unresolvedInput);
         // A fresh ID may already have a transcript, so a fresh session retries under a new ID;
         // the adapter adopts it from the init message, as it does after /clear.
         return yield* openQuery(input).pipe(

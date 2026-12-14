@@ -174,6 +174,94 @@ it.effect("resumes a session whose history exceeds the status-probe output limit
   }).pipe(Effect.provide(Layer.merge(realQueryRunner, NodeServices.layer))),
 );
 
+it.effect("resumes at a rolled-back head that a compaction or a fork put out of reach", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-claude-pinned-head-",
+    });
+    const head = "aaaaaaaa-0000-4000-8000-000000000002";
+    const boundary = "aaaaaaaa-0000-4000-8000-000000000005";
+    const projectDir = yield* writeClaudeSession(configDir, [
+      sessionEntry("aaaaaaaa-0000-4000-8000-000000000001", null, {
+        role: "user",
+        content: "hello",
+      }),
+      sessionEntry(head, "aaaaaaaa-0000-4000-8000-000000000001", {
+        role: "assistant",
+        content: [{ type: "text", text: "hi" }],
+      }),
+      {
+        ...sessionEntry("aaaaaaaa-0000-4000-8000-000000000003", head, null),
+        type: "user",
+        message: { role: "user", content: "rolled back" },
+      },
+      sessionEntry("aaaaaaaa-0000-4000-8000-000000000004", "aaaaaaaa-0000-4000-8000-000000000003", {
+        role: "assistant",
+        content: [{ type: "text", text: "rolled back too" }],
+      }),
+      {
+        ...sessionEntry(boundary, null, undefined),
+        type: "system",
+        subtype: "compact_boundary",
+        content: "Conversation compacted",
+        logicalParentUuid: "aaaaaaaa-0000-4000-8000-000000000004",
+        compactMetadata: { trigger: "auto", preTokens: 1 },
+      },
+      {
+        ...sessionEntry("aaaaaaaa-0000-4000-8000-000000000006", boundary, null),
+        type: "user",
+        isCompactSummary: true,
+        message: { role: "user", content: "summary" },
+      },
+    ]);
+    const querySpy = vi
+      .spyOn(ClaudeSdk, "query")
+      .mockImplementation(() => ({ close: vi.fn() }) as unknown as ClaudeSdk.Query);
+    yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+    const runner = yield* ClaudeAgentSdkQueryRunner;
+    const { mcpServers: _mcpServers, ...options } = resumedMcpQueryInput.options;
+    const open = (resume: string) =>
+      runner
+        .open({
+          ...resumedMcpQueryInput,
+          options: {
+            ...options,
+            resume,
+            resumeSessionAt: head,
+            cwd: "/repo",
+            env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+          },
+        })
+        .pipe(
+          Effect.tap((session) => Effect.addFinalizer(() => session.close.pipe(Effect.orDie))),
+          Effect.map(() => querySpy.mock.calls.at(-1)?.[0].options),
+        );
+
+    // The compaction cut the head from the chain the CLI resumes: a fork ends on it instead.
+    const forked = yield* open(FORK_SESSION_ID);
+    assert.isString(forked?.resume);
+    assert.notEqual(forked?.resume, FORK_SESSION_ID);
+    assert.isUndefined(forked?.resumeSessionAt);
+    const forkTranscript = yield* fileSystem.readFileString(
+      path.join(projectDir, `${forked?.resume}.jsonl`),
+    );
+    assert.include(forkTranscript, '"text":"hi"');
+    assert.notInclude(forkTranscript, "rolled back");
+
+    // The fork gave the head a new uuid: a second rollback to the same turn still finds it.
+    const forkedHead = forkTranscript
+      .split("\n")
+      .find((line) => line.includes(`"messageUuid":"${head}"`))
+      ?.match(/"uuid"\s*:\s*"([^"]+)"/)?.[1];
+    assert.isString(forkedHead);
+    const reopened = yield* open(forked?.resume ?? "");
+    assert.equal(reopened?.resume, forked?.resume);
+    assert.equal(reopened?.resumeSessionAt, forkedHead);
+  }).pipe(Effect.provide(Layer.merge(realQueryRunner, NodeServices.layer))),
+);
+
 it.effect("reopens a stalled MCP registration before delivering the resumed prompt", () =>
   Effect.gen(function* () {
     const registrationStarted = Promise.withResolvers<void>();
